@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlmodel import select
 
 from concert_finder_api.db import get_session
+from concert_finder_api.taste_labels import apply_friendly_mode_labels, style_tags_for_event
 from concert_finder_scoring.match import MatchResult, score_event
 from concert_finder_scoring.project import project_to_2d
 from concert_finder_shared.models import Artist, Event, EventArtist, UserSession
@@ -45,6 +46,7 @@ class ScoredEvent(BaseModel):
     date: str
     venue: str
     artists: list[BilledArtist]
+    style_tags: list[str]
     score: float
     category: EventCategory
     driver_artist: str
@@ -104,6 +106,21 @@ def _load_and_score(
             return {}, []
 
         taste_modes = json.loads(user_session.taste_modes)
+        top_artist_ids: list[str] = json.loads(user_session.top_artist_ids or "[]")
+        mode_artist_ids = {
+            artist_id
+            for mode in taste_modes.values()
+            for artist_id in mode.get("artist_ids", [])
+        }
+        if mode_artist_ids:
+            taste_artist_rows = session.exec(
+                select(Artist).where(Artist.id.in_(list(mode_artist_ids)))
+            ).all()
+            apply_friendly_mode_labels(
+                taste_modes,
+                top_artist_ids,
+                {artist.id: artist for artist in taste_artist_rows},
+            )
 
         now = datetime.utcnow()
         cutoff = now + timedelta(days=LOOKAHEAD_DAYS)
@@ -141,8 +158,13 @@ def _load_and_score(
         return taste_modes, scored[:limit]
 
 
-async def _resolve_spotify_id(authorization: str) -> str:
+async def _resolve_spotify_id(
+    authorization: str,
+    spotify_user_id_hint: str | None = None,
+) -> str:
     """Resolve Spotify user ID from the Bearer token via Spotify /me."""
+    if spotify_user_id_hint:
+        return spotify_user_id_hint
     token = authorization.removeprefix("Bearer ").strip()
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.get(
@@ -156,11 +178,12 @@ async def _resolve_spotify_id(authorization: str) -> str:
 @router.get("/events", response_model=list[ScoredEvent])
 async def list_events(
     authorization: str = Header(...),
+    x_spotify_user_id: str | None = Header(default=None, alias="X-Spotify-User-Id"),
     category: EventCategory | None = Query(None, description="Filter by safe_bet | stretch_pick | regular"),
     limit: int = Query(default=200, le=200),
 ) -> list[ScoredEvent]:
     try:
-        spotify_user_id = await _resolve_spotify_id(authorization)
+        spotify_user_id = await _resolve_spotify_id(authorization, x_spotify_user_id)
     except httpx.HTTPStatusError as exc:
         raise HTTPException(status_code=exc.response.status_code, detail="Spotify token invalid") from exc
 
@@ -189,6 +212,7 @@ async def list_events(
                 )
                 for ea, artist in bill
             ],
+            style_tags=style_tags_for_event(bill, match.driver_mode, match.driver_artist),
             score=match.score,
             category=EventCategory(match.category.value),
             driver_artist=match.driver_artist,
@@ -249,6 +273,7 @@ def _compute_taste_map(spotify_user_id: str) -> TasteMapResponse | None:
         user_art_map: dict[str, Artist] = {
             a.id: a for a in user_artists_db if a.embedding
         }
+        apply_friendly_mode_labels(taste_modes, top_artist_ids, user_art_map)
 
         # ── Upcoming event headliners (billing_position == 0) ────────────────
         now = datetime.utcnow()
@@ -325,14 +350,17 @@ def _compute_taste_map(spotify_user_id: str) -> TasteMapResponse | None:
 
 
 @router.get("/events/taste-map", response_model=TasteMapResponse)
-async def taste_map(authorization: str = Header(...)) -> TasteMapResponse:
+async def taste_map(
+    authorization: str = Header(...),
+    x_spotify_user_id: str | None = Header(default=None, alias="X-Spotify-User-Id"),
+) -> TasteMapResponse:
     """
     UMAP projection of the user's top artists + upcoming event headliners.
     User points are coloured by taste-mode cluster; event diamonds show
     spatial proximity to the user's taste modes.
     """
     try:
-        spotify_user_id = await _resolve_spotify_id(authorization)
+        spotify_user_id = await _resolve_spotify_id(authorization, x_spotify_user_id)
     except httpx.HTTPStatusError as exc:
         raise HTTPException(
             status_code=exc.response.status_code,

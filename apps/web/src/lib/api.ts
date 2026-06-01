@@ -13,6 +13,7 @@ export interface ScoredEvent {
   date: string;
   venue: string;
   artists: BilledArtist[];
+  style_tags: string[];
   score: number;
   category: EventCategory;
   driver_artist: string;
@@ -25,6 +26,7 @@ export interface ScoredEvent {
 
 export async function fetchEvents(
   accessToken: string,
+  spotifyId?: string,
   category?: EventCategory,
 ): Promise<ScoredEvent[]> {
   const params = new URLSearchParams({ limit: "200" });
@@ -32,7 +34,10 @@ export async function fetchEvents(
 
   const query = params.toString();
   const res = await fetch(`${API_BASE}/events?${query}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(spotifyId ? { "X-Spotify-User-Id": spotifyId } : {}),
+    },
   });
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
@@ -71,9 +76,12 @@ export interface TasteMapData {
   event_artists: TasteMapEventArtist[];
 }
 
-export async function fetchTasteMap(accessToken: string): Promise<TasteMapData> {
+export async function fetchTasteMap(accessToken: string, spotifyId?: string): Promise<TasteMapData> {
   const res = await fetch(`${API_BASE}/events/taste-map`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(spotifyId ? { "X-Spotify-User-Id": spotifyId } : {}),
+    },
   });
   if (!res.ok) throw new Error(`API ${res.status}`);
   return res.json();

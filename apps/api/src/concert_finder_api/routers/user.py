@@ -11,6 +11,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from concert_finder_api.db import get_session
+from concert_finder_api.taste_labels import apply_friendly_mode_labels
 from concert_finder_ingest.enrichment import LastFmEnricher, SpotifyEnricher
 from concert_finder_scoring.embeddings import build_artist_vector
 from concert_finder_scoring.taste import compute_taste_modes
@@ -213,6 +214,7 @@ async def sync_user(authorization: str = Header(...)) -> UserProfile:
         taste_mode_map = await asyncio.to_thread(
             compute_taste_modes, embeddings, top_ids, artist_weights
         )
+        taste_mode_map = apply_friendly_mode_labels(taste_mode_map, top_ids, artist_map)
 
     await asyncio.to_thread(_upsert_session, spotify_id, display_name, top_ids, taste_mode_map)
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import logging
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
@@ -8,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 load_dotenv()
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -15,7 +17,10 @@ async def lifespan(app: FastAPI):
     from concert_finder_api.db import init_db
     from concert_finder_scoring.embeddings import _get_model
     init_db()
-    _get_model()  # pre-warm so first scoring request isn't slow
+    try:
+        _get_model()  # pre-warm so first scoring request isn't slow
+    except Exception:
+        log.warning("Embedding model pre-warm failed; continuing without startup warmup.", exc_info=True)
     yield
 
 
